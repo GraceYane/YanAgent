@@ -164,7 +164,7 @@ class ApiClient {
     const { path: url, options } = this.carryAgent(path, rawOptions)
     // 文件授权仅经桌面主进程获取；普通网页不能借通用 CORS 直接读写本机文件。
     let workspaceToken: string | undefined
-    if (/^\/api\/(workspace\/|projects(?:[/?]|$))/.test(path)) {
+    if (/^\/api\/(workspace\/|projects(?:[/?]|$)|attachments(?:[/?]|$)|voice\/|web\/config)/.test(path)) {
       if (!window.electronAPI?.getWorkspaceToken) {
         throw new Error('当前桌面进程尚未加载工作区接口，请完全退出后重新启动桌面端；仅刷新页面无效。')
       }
@@ -485,29 +485,28 @@ class ApiClient {
   }
 
   async uploadFile(file: File, sessionId?: string): Promise<UploadResult> {
-    // Same machine, same disk: skip the HTTP body entirely when we can. The
-    // multipart route below stays as the fallback for pasted images (no path),
-    // remote backends and plain browsers.
-    const imported = await this.importLocalFile(file, sessionId)
-    if (imported) return imported
+    // 附件按用户选择的字节上传，不让后端按任意本机路径读取文件。
+    const data = await this.encodeMedia(file)
+    return this.request<UploadResult>('/api/attachments', {
+      method: 'POST', body: JSON.stringify({ name: file.name, mime: file.type, session_id: sessionId, data }),
+    })
+  }
 
-    const formData = new FormData()
-    // Read the file into memory (a Blob) instead of appending the File directly.
-    // In Electron, `fetch` streaming a File straight from disk intermittently
-    // rejects with a bare "Failed to fetch" (net::ERR while reading the backing
-    // file — moved/locked path, sandbox, special chars in the name), even for
-    // small files. Materializing the bytes first sidesteps that disk-streaming
-    // path; the original name is preserved so the backend keeps the extension.
-    try {
-      const buf = await file.arrayBuffer()
-      formData.append('file', new Blob([buf], { type: file.type }), file.name)
-    } catch {
-      // Reading failed (rare): fall back to the raw File so behavior degrades
-      // gracefully rather than blocking the upload entirely.
-      formData.append('file', file)
-    }
-    if (sessionId) formData.append('session_id', sessionId)
-    return this.postFormData('/upload', formData)
+  private async encodeMedia(file: Blob): Promise<string> {
+    // 受限大小后分块编码，避免大数组展开导致调用栈溢出。
+    if (!file.size || file.size > 8 * 1024 * 1024) throw new Error('附件或录音须为 1 字节至 8 MiB。')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
+    return btoa(binary)
+  }
+
+  async getWebOptions(): Promise<{ status: string; options: Record<string, string> }> {
+    return this.request('/api/web/config')
+  }
+
+  async saveWebOptions(options: Record<string, string>): Promise<{ status: string; options: Record<string, string> }> {
+    return this.request('/api/web/config', { method: 'POST', body: JSON.stringify({ options }) })
   }
 
   getFileUrl(previewUrl: string): string {
@@ -1416,9 +1415,7 @@ class ApiClient {
   // ---------------------------------------------------------
 
   async voiceAsr(audio: File | Blob): Promise<{ status: string; text?: string; audio_url?: string; message?: string }> {
-    const formData = new FormData()
-    // Match the file suffix to the actual container so the backend picks the
-    // right extension (mirrors the web console's mic upload).
+    // 录音容器后缀与实际 MIME 对齐，通过受限 JSON 字节接口发送。
     const extByMime: Record<string, string> = {
       'audio/webm': 'webm',
       'audio/ogg': 'ogg',
@@ -1428,8 +1425,7 @@ class ApiClient {
     const mime = (audio.type || '').split(';')[0]
     const name =
       audio instanceof File && audio.name ? audio.name : `recording.${extByMime[mime] || 'webm'}`
-    formData.append('file', audio, name)
-    return this.postFormData('/api/voice/asr', formData)
+    return this.request('/api/voice/asr', { method: 'POST', body: JSON.stringify({ name, data: await this.encodeMedia(audio) }) })
   }
 
   async voiceTts(text: string, sessionId?: string): Promise<{ status: string; audio_url?: string; message?: string }> {

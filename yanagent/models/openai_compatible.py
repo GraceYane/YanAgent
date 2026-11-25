@@ -65,6 +65,9 @@ def prepare_request(
         converted = []
         for message in messages:
             item: dict[str, Any] = {"role": message.role, "content": message.content}
+            if message.metadata.get('content_blocks'):
+                from yanagent.content_blocks import blocks_for
+                item['content'] = blocks_for(message, 'openai')
             if message.name is not None and message.role != "tool":
                 item["name"] = message.name
             if message.tool_calls:

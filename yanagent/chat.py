@@ -127,6 +127,8 @@ class YanAgentApplication:
         )
         self.session_store = session_store
         self.workspaces = WorkspaceService(session_store) if session_store is not None else None
+        from yanagent.media import MediaService
+        self.media = MediaService(self.workspaces, self.config_store) if self.workspaces is not None else None
         self.run_store = run_store
         self.executions = None if run_store is None else ExecutionStore(run_store)
         self.recovery = (
@@ -140,12 +142,17 @@ class YanAgentApplication:
                 from yanagent.tools.files import file_definitions
                 from yanagent.tools.processes import ProcessService
                 tool_manager.process_service = ProcessService()
+                from yanagent.tools.web import WebTools
+                tool_manager.web_service = WebTools(self.config_store)
                 for definition in (*file_definitions(), *tool_manager.process_service.definitions()):
+                    tool_manager.register(definition)
+                for definition in tool_manager.web_service.definitions():
                     tool_manager.register(definition)
         elif not isinstance(tool_manager, ToolManager):
             raise TypeError("tool_manager 必须是 ToolManager")
         self.tool_manager = tool_manager
         self.process_service = getattr(tool_manager, 'process_service', None)
+        self.web_service = getattr(tool_manager, 'web_service', None)
         if context_builder is None:
             context_builder = PromptContextBuilder()
         elif not isinstance(context_builder, PromptContextBuilder):
@@ -495,6 +502,11 @@ class YanAgentApplication:
         """保存 Run 终态；重复完成返回 False，并留下可定位的中文日志。"""
         if status != 'completed' and self.process_service is not None:
             await self.process_service.cancel_run(request_id)
+        if status != 'completed' and self.web_service is not None and self.workspaces is not None:
+            key = (*self.workspaces.owner, session_id, str(self.workspaces.root(session_id)))
+            entry = self.web_service.browsers.get(key)
+            if entry is not None and entry[-1] is asyncio.get_running_loop():
+                await self.web_service.close_browser(key)
         if self.run_store is None:
             return False
         try:
@@ -536,7 +548,7 @@ class YanAgentApplication:
         current = Message(
             role="user",
             content=prepared.message.content,
-            metadata={"request_id": request_id},
+            metadata={**prepared.message.metadata, "request_id": request_id},
         )
         if self.session_store is None:
             assembled = self._assemble_model_context(
@@ -976,9 +988,12 @@ class YanAgentApplication:
         """同步固定请求、配置和 Provider；具体 Provider 在执行前检查必需配置。"""
         session_id, message = self._validate_chat_payload(payload)
         config = self._session_model_config(session_id)
+        blocks, attachments = self.media.resolve(session_id, payload.get('attachments')) if self.media else ([], [])
+        if any(block['type'] == 'image' for block in blocks) and config.web_options.get('vision_model'):
+            config = select_model(config, config.web_options.get('vision_provider') or config.model_provider, config.web_options['vision_model'])
         return PreparedChat(
             session_id=session_id,
-            message=Message(role="user", content=message),
+            message=Message(role="user", content=message, metadata={'content_blocks': blocks, 'attachments': attachments} if blocks else {}),
             config=config,
             provider=create_provider_chain(config, self.provider_factory),
             workspace_root=str(self.workspaces.root(session_id)) if self.workspaces is not None else None,
@@ -1010,12 +1025,14 @@ class YanAgentApplication:
         }
         _ensure_keys(payload, allowed)
         session_id = _require_text(payload, "session_id", maximum=256)
+        if payload.get('message') == '' and payload.get('attachments'):
+            payload = {**payload, 'message': '请分析附件内容。'}
         message = _require_text(
             payload, "message", maximum=MAX_MESSAGE_CHARS, allow_multiline=True,
         )
         if "stream" in payload and type(payload["stream"]) is not bool:
             raise RequestValidationError(reason="invalid", field="stream")
-        if payload.get("attachments") not in (None, []):
+        if payload.get("attachments") not in (None, []) and self.media is None:
             raise RequestValidationError(reason="unsupported", field="attachments")
         if payload.get("is_voice") not in (None, False):
             raise RequestValidationError(reason="unsupported", field="is_voice")

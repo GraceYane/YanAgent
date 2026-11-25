@@ -239,6 +239,8 @@ class DesktopSessionService:
         }
         if message.tool_calls:
             payload["tool_calls"] = [call.to_dict() for call in message.tool_calls]
+        if message.metadata.get('attachments'):
+            payload['attachments'] = message.metadata['attachments']
         usage = message.metadata.get("usage")
         if type(usage) is dict:
             payload["usage"] = usage

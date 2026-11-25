@@ -38,7 +38,7 @@ def models_payload(config):
             'catalog': catalog, 'seed': [{'name': n, 'capabilities': ['text']} for n in spec.models],
             'effective': catalog, 'models': names, 'hidden': config.provider_configs.get(provider, {}).get('hidden', []),
             'capability_declaration': {'protocol': spec.protocol, 'text': True, 'streaming': spec.streaming,
-                                       'tool_calling': spec.tool_calling, 'vision': False},
+                                       'tool_calling': spec.tool_calling, 'vision_transport': True, 'vision': 'model-dependent'},
         })
     empty = {'editable': False, 'current_provider': '', 'current_model': '', 'providers': []}
     return {'status': 'success', 'providers': providers, 'capabilities': {
@@ -48,7 +48,12 @@ def models_payload(config):
         'chat_fallback': {'editable': True, **deepcopy(config.chat_fallback), 'providers': list(PROVIDERS),
                           'provider_models': provider_models, 'primary_provider': config.model_provider, 'primary_model': config.model},
         **{name: dict(empty) for name in ('vision', 'asr', 'tts', 'embedding', 'image')},
-        'search': {'editable': False, 'providers': [], 'available': False},
+        'vision': {**empty, 'available': True, 'settings': '基础配置/联网与多模态',
+                   'current_provider': config.web_options.get('vision_provider') or config.model_provider,
+                   'current_model': config.web_options.get('vision_model') or config.model},
+        'asr': {**empty, 'available': bool(config.web_options.get('audio_api_key')), 'settings': '基础配置/联网与多模态'},
+        'tts': {**empty, 'available': bool(config.web_options.get('audio_api_key')), 'settings': '基础配置/联网与多模态'},
+        'search': {'editable': False, 'providers': ['bing', 'tavily'], 'available': True, 'settings': '基础配置/联网与多模态'},
     }}
 
 

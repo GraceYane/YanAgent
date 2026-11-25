@@ -15,6 +15,7 @@ import { useAgentStore, findAgent } from '../store/agentStore'
 import { useSessionSettingsStore, selectSharedConversation } from '../store/sessionSettingsStore'
 import { product } from '@product'
 import RunDiagnostics from './RunDiagnostics'
+import SpeechPlayer from './SpeechPlayer'
 
 interface MessageBubbleProps {
   message: ChatMessage
@@ -315,6 +316,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         </div>
 
         {/* Hover actions (only when finished) */}
+        {!isUser && !message.isStreaming && message.content && sessionId && <SpeechPlayer text={message.content} sessionId={sessionId} />}
         {!message.isStreaming && (message.content || message.error) && (
           <div className="flex items-center gap-0.5 mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
             <span className="text-[11px] text-content-tertiary mr-1">{fmtTime(message.timestamp)}</span>

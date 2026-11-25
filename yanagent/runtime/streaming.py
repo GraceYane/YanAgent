@@ -234,6 +234,8 @@ class AgentRuntime:
         asyncio.set_event_loop(self._loop)
         self._started.set()
         self._loop.run_forever()
+        if self.application.web_service is not None:
+            self._loop.run_until_complete(self.application.web_service.close_loop())
         if self.application.process_service is not None:
             self.application.process_service.close_loop()
         pending = asyncio.all_tasks(self._loop)

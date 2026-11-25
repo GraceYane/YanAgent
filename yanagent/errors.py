@@ -6,6 +6,7 @@ from typing import Any
 
 
 CONFIG_FIELDS = frozenset({
+    'web_options',
     "host", "port", "model_provider", "api_base", "model", "api_key",
     "request_timeout", "permission_mode", "max_context_tokens", "max_context_turns",
     "max_agent_steps", "enable_thinking", "reasoning_effort_by_model",

@@ -86,11 +86,23 @@ class AppConfig:
     provider_configs: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     chat_fallback: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "chain": []})
     max_output_tokens: int = 4096
+    web_options: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         """构造时统一校验类型、允许值及超时范围，不接受隐式类型转换。"""
         for name in ("host", "model_provider", "permission_mode"):
             _validate_text(getattr(self, name), name)
+        if type(self.web_options) is not dict or set(self.web_options) - {'search_provider', 'tavily_api_key', 'browser_channel', 'audio_api_base', 'audio_api_key', 'asr_model', 'tts_model', 'tts_voice', 'vision_provider', 'vision_model'}:
+            raise ConfigurationError(field='web_options')
+        for name, value in self.web_options.items():
+            _validate_text(value, 'web_options', allow_empty=True)
+            if len(value) > 2048 or (name.endswith('api_key') and value and set(value) == {'*'}):
+                raise ConfigurationError(field='web_options')
+        if self.web_options.get('search_provider', 'bing') not in {'bing', 'tavily'} or self.web_options.get('browser_channel', 'chromium') not in {'chromium', 'msedge', 'chrome'}:
+            raise ConfigurationError(field='web_options')
+        _validate_api_base(self.web_options.get('audio_api_base', ''))
+        if self.web_options.get('vision_provider', '') not in {'', 'openai-compatible', 'openai', 'deepseek', 'qwen', 'claude', 'gemini'}:
+            raise ConfigurationError(field='web_options')
         for name in ("api_base", "model", "api_key"):
             _validate_text(getattr(self, name), name, allow_empty=True)
         if any(char.isspace() or char in "/\\?#@" for char in self.host):
@@ -193,6 +205,9 @@ class AppConfig:
         """返回默认安全的展示字典，短密钥和长密钥均完全隐藏。"""
         result = asdict(self)
         result["api_key"] = MASKED_SECRET if self.api_key else ""
+        for key in ('tavily_api_key', 'audio_api_key'):
+            if key in result['web_options']:
+                result['web_options'][key] = MASKED_SECRET if result['web_options'][key] else ''
         for profile in result["provider_configs"].values():
             if "api_key" in profile:
                 profile["api_key"] = MASKED_SECRET if profile["api_key"] else ""

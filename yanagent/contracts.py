@@ -213,6 +213,14 @@ class Message(JsonContract):
         _optional_text(self.name, "Message.name")
         _optional_text(self.tool_call_id, "Message.tool_call_id")
         _json_object(self.metadata, "Message.metadata")
+        if 'content_blocks' in self.metadata:
+            from yanagent.content_blocks import validate_blocks
+            try:
+                validate_blocks(self.metadata['content_blocks'])
+                if self.role != 'user':
+                    raise ValueError()
+            except ValueError:
+                raise ContractValidationError('只有用户消息可携带受支持的有限内容块') from None
         _tool_calls(self.tool_calls)
         if type(self.is_error) is not bool:
             raise ContractValidationError("Message.is_error 必须是布尔值")

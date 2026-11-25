@@ -17,6 +17,7 @@ from yanagent.events import ModelStreamEvent
 from .openai_compatible import prepare_request
 from .transport import UrllibJsonTransport, UrllibSseTransport, strict_json_loads
 from .normalization import normalize_usage, finish_reason as normalize_finish, reasoning_text, thinking_protocol, model_options, context_limits
+from yanagent.content_blocks import blocks_for
 
 
 class NativeProvider:
@@ -50,7 +51,7 @@ class NativeProvider:
                     state = message.metadata.get('provider_state', {})
                     parts = deepcopy(state.get('claude_thinking', [])) if (
                         state.get('provider') == self.name and state.get('model') == self.config.model) else []
-                    parts += ([{'type': 'text', 'text': message.content}] if message.content else [])
+                    parts += blocks_for(message, 'claude')
                     parts += [{'type': 'tool_use', 'id': c.id, 'name': c.name, 'input': c.arguments}
                               for c in message.tool_calls]
                     if state.get('provider') == self.name and state.get('model') == self.config.model and state.get('claude_content'):
@@ -98,7 +99,7 @@ class NativeProvider:
                 if original_call and 'id' not in original_call:
                     parts[0]['functionResponse'].pop('id')
             else:
-                parts = ([{'text': message.content}] if message.content else [])
+                parts = blocks_for(message, 'gemini')
                 saved = message.metadata.get('provider_state', {})
                 native = saved.get('gemini_calls', {}) if (
                     saved.get('provider') == self.name and saved.get('model') == self.config.model) else {}

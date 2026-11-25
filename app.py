@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import base64
+import binascii
 import logging
 import signal
 import uuid
@@ -143,6 +145,31 @@ class YanAgentHandler(BaseHTTPRequestHandler):
 
     def _workspace_get(self, path, parsed):
         """处理项目选择器、文件树、有限搜索及只读文本预览。"""
+        if path == '/api/web/config':
+            self._workspace()
+            self._json({'status': 'success', 'options': self.application.load_config().to_dict()['web_options']})
+            return True
+        if path == '/api/attachments/preview':
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if self.application.media is None:
+                raise WorkspaceError()
+            try:
+                with self.application.workspaces._lock:
+                    record, body = self.application.media.preview(self._query_text(query, 'session', required=True),
+                        self._query_text(query, 'id', required=True), self._query_int(query, 'expires', minimum=0) or 0,
+                        self._query_text(query, 'token') or '')
+            except (ValueError, OSError, KeyError):
+                raise WorkspaceError() from None
+            self.send_response(HTTPStatus.OK)
+            self.send_header('Content-Type', record['mime'] if record['type'] in {'image', 'audio'} else 'application/octet-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', "sandbox; default-src 'none'")
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            self.wfile.write(body)
+            return True
         if path == '/api/workspace/access':
             if self.headers.get('Origin') is not None or self.headers.get('Sec-Fetch-Site') is not None or self.application.workspaces is None:
                 raise WorkspaceAccessError()
@@ -190,6 +217,45 @@ class YanAgentHandler(BaseHTTPRequestHandler):
             raise WorkspaceError()
         self._json(result)
         return True
+
+    def _media_post(self, path, payload):
+        """处理经桌面授权的附件和语音，配置密钥只在后端保存。"""
+        from yanagent.tools.manager import ToolHandlerError
+        from yanagent.config import MASKED_SECRET
+        service = self.application.media
+        self._validate_agent(payload.get('agent_id'))
+        allowed = {'/api/web/config': {'options'}, '/api/voice/tts': {'session_id', 'text'},
+                   '/api/voice/asr': {'name', 'data'}, '/api/attachments': {'session_id', 'name', 'data', 'mime'}}[path] | {'agent_id'}
+        if set(payload) - allowed:
+            raise RequestValidationError(reason='unknown_field', field='body')
+        try:
+            if path == '/api/web/config':
+                if set(payload) - {'options', 'agent_id'} or type(payload.get('options')) is not dict:
+                    raise WorkspaceError()
+                with self.application._config_lock:
+                    options = dict(self.application.load_config().web_options)
+                    options.update({key: value for key, value in payload['options'].items()
+                                    if not (key in {'tavily_api_key', 'audio_api_key'} and value == MASKED_SECRET)})
+                    result = self.application.config_store.save({'web_options': options})
+                self._json({'status': 'success', 'options': result.to_dict()['web_options']})
+                return
+            if service is None:
+                raise WorkspaceError()
+            if path == '/api/voice/tts':
+                self._json(self.runtime.execute(service.speech(payload.get('session_id') or 'voice', payload.get('text')), timeout=30))
+                return
+            encoded = payload.get('data')
+            if type(encoded) is not str or len(encoded) > 12 * 1024 * 1024:
+                raise WorkspaceError()
+            data = base64.b64decode(encoded, validate=True)
+            if path == '/api/voice/asr':
+                self._json(self.runtime.execute(service.transcribe(payload.get('name', 'recording.webm'), data), timeout=30))
+            else:
+                self._json(service.import_data(payload.get('session_id'), payload.get('name'), data, payload.get('mime', '')))
+        except ToolHandlerError as error:
+            self._json({'status': 'error', 'message': error.public_message}, HTTPStatus.BAD_REQUEST)
+        except (ValueError, OSError, KeyError, binascii.Error):
+            raise RequestValidationError(reason='invalid', field='attachments') from None
 
     def _workspace_post(self, path, payload):
         """白名单处理手动项目关联、新建、排序及已有文本保存。"""
@@ -310,7 +376,8 @@ class YanAgentHandler(BaseHTTPRequestHandler):
             length = int(raw_length)
         except (TypeError, ValueError):
             raise RequestValidationError(reason="invalid", field="body") from None
-        if length < 0 or length > MAX_REQUEST_BYTES:
+        maximum = 12 * 1024 * 1024 if urlparse(self.path).path in {'/api/attachments', '/api/voice/asr'} else MAX_REQUEST_BYTES
+        if length < 0 or length > maximum:
             raise RequestValidationError(reason="too_large", field="body")
         try:
             raw = self.rfile.read(length) if length else b"{}"
@@ -452,12 +519,24 @@ class YanAgentHandler(BaseHTTPRequestHandler):
                         "has_more": False,
                     })
                     return
-                self._json(self.runtime.execute(self.session_service.history(
+                history = self.runtime.execute(self.session_service.history(
                     cast(str, session_id),
                     page=cast(int, page),
                     page_size=cast(int, page_size),
                     until_sequence=until_sequence,
-                )))
+                ))
+                if self.application.media is not None:
+                    for message in history.get('messages', []):
+                        refreshed = []
+                        for attachment in message.get('attachments', []):
+                            try:
+                                record = self.application.media.load(session_id, attachment.get('file_path', attachment.get('id')))
+                                refreshed.append(self.application.media.public(session_id, record))
+                            except (WorkspaceError, OSError, ValueError):
+                                refreshed.append(attachment)
+                        if refreshed:
+                            message['attachments'] = refreshed
+                self._json(history)
                 return
             if path.startswith("/api/sessions/") and path.endswith("/settings"):
                 query = parse_qs(parsed.query, keep_blank_values=True)
@@ -517,7 +596,12 @@ class YanAgentHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         request_id: str | None = None
         try:
+            if path in {'/api/attachments', '/api/voice/asr', '/api/voice/tts', '/api/web/config'}:
+                self._workspace()
             payload = self._body()
+            if path in {'/api/attachments', '/api/voice/asr', '/api/voice/tts', '/api/web/config'}:
+                self._media_post(path, payload)
+                return
             if self._workspace_post(path, payload):
                 return
             if path == "/message":

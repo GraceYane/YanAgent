@@ -9,6 +9,7 @@ import { useSessionStore } from '../../store/sessionStore'
 import { useSessionSettingsStore } from '../../store/sessionSettingsStore'
 import { Card, Field, Dropdown, Toggle, TextInput, SaveRow, MASK_RE } from './primitives'
 import ChatApiCard from './ChatApiCard'
+import WebSettings from './WebSettings'
 import { PERMISSION_META, PERMISSION_MODE_ORDER, asPermissionMode } from '../../lib/permission'
 
 const CustomModelPicker = product.models?.ModelPicker
@@ -722,6 +723,7 @@ const BasicSettings: React.FC<BasicSettingsProps> = ({ baseUrl, onLangChange, on
           )}
         </div>
       </Card>
+      <WebSettings />
     </div>
   )
 }
