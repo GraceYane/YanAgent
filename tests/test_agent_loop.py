@@ -179,7 +179,7 @@ class NonStreamingAgentLoopTests(unittest.TestCase):
         self.assertEqual(
             [schema["name"] for schema in calls[2].tools],
             ["browser_session", "calculator", "current_time", "download_file", "edit_file", "execute_command", "list_directory",
-             "process_status", "read_file", "search_files", "stop_process", "web_fetch", "web_search", "write_file"],
+             "process_status", "read_file", "search_files", "send_file", "stop_process", "web_fetch", "web_search", "write_file"],
         )
 
         history = _run(self.sessions.complete_history("loop"))

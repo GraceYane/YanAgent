@@ -406,7 +406,7 @@ class FileToolRuntimeTests(unittest.TestCase):
         converted, schemas = prepare_request(context.messages, context.tools)
         self.assertEqual(converted[0]['role'], 'system')
         self.assertEqual(converted[-1]['content'], '读取 test.txt 的内容')
-        self.assertEqual(len(schemas), 14)
+        self.assertEqual(len(schemas), 15)
         self.assertIn('read_file', [schema['function']['name'] for schema in schemas])
         self.assertIn('write_file', [schema['function']['name'] for schema in schemas])
         empty = PromptContextBuilder().build(identity=RuntimeIdentity('local', 'default', 's', 'empty-run'),

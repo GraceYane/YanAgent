@@ -711,7 +711,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           }
           updateMsg(sid, speaking(), (m) =>
             (m.artifacts || []).some((a) => a.abs_path === artifact.abs_path)
-              ? m
+              ? { ...m, artifacts: (m.artifacts || []).map((a) => a.abs_path === artifact.abs_path ? artifact : a) }
               : { ...m, artifacts: [...(m.artifacts || []), artifact] }
           )
           useWorkspaceStore.getState().addTurnArtifact(artifact)
@@ -945,6 +945,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           updateMsg(sid, botId, (m) => ({
             ...m,
             content: res.inline_reply || '',
+            artifacts: res.artifacts?.length ? res.artifacts : undefined,
             isStreaming: false,
             botSeq: res.bot_seq ?? m.botSeq,
           }))

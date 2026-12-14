@@ -84,3 +84,6 @@ docker/agent-mail-data/
 /.yan-config-test-*/
 /.yan-config-demo-*/
 /.yan-db-test-*/
+/.yan-artifacts-*/
+/.yan-artifacts-http-*/
+/.yan-renderer-*/

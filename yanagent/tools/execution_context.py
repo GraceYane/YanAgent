@@ -9,6 +9,7 @@ from .manager import ToolHandlerError
 execution_context: ContextVar[ToolPermissionContext | None] = ContextVar(
     'yanagent_tool_context', default=None,
 )
+execution_call_id: ContextVar[str] = ContextVar('yanagent_tool_call_id', default='')
 
 
 def current_context() -> ToolPermissionContext:

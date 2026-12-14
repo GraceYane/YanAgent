@@ -127,6 +127,8 @@ class YanAgentApplication:
         )
         self.session_store = session_store
         self.workspaces = WorkspaceService(session_store) if session_store is not None else None
+        from yanagent.artifacts import ArtifactService
+        self.artifacts = ArtifactService(self.workspaces) if self.workspaces is not None else None
         from yanagent.media import MediaService
         self.media = MediaService(self.workspaces, self.config_store) if self.workspaces is not None else None
         self.run_store = run_store
@@ -148,6 +150,8 @@ class YanAgentApplication:
                     tool_manager.register(definition)
                 for definition in tool_manager.web_service.definitions():
                     tool_manager.register(definition)
+                tool_manager.artifact_service = self.artifacts
+                tool_manager.register(self.artifacts.definition())
         elif not isinstance(tool_manager, ToolManager):
             raise TypeError("tool_manager 必须是 ToolManager")
         self.tool_manager = tool_manager
@@ -417,6 +421,7 @@ class YanAgentApplication:
             "turns": loop_result.turns,
             "user_seq": context.user_sequence,
             "bot_seq": assistant_sequence,
+            "artifacts": self.artifacts.for_run(request_id) if self.artifacts is not None else [],
         }
 
     async def start_run(self, prepared: PreparedChat, *, request_id: str) -> bool:

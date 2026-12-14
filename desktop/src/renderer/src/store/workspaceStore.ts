@@ -311,7 +311,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   addTurnArtifact: (a) =>
     set((s) =>
       s.turnArtifacts.some((x) => x.abs_path === a.abs_path)
-        ? s
+        ? { turnArtifacts: s.turnArtifacts.map((x) => x.abs_path === a.abs_path ? a : x) }
         : { turnArtifacts: [...s.turnArtifacts, a] }
     ),
 

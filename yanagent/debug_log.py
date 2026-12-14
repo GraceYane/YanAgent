@@ -76,7 +76,7 @@ def _trace_value(value: Any) -> Any:
                     'provider_state', 'reasoning', 'reasoning_content', 'thinking', 'thoughtSignature',
                     'signature', 'encrypted_content', 'gemini_calls', 'claude_thinking',
                 } or (key == 'source' and type(item) is dict and item.get('type') == 'base64')
-                  or (key in {'url', 'preview_url', 'audio_url'} and type(item) is str and 'token=' in item) else _trace_value(item)
+                  or (key in {'url', 'preview_url', 'raw_url', 'audio_url'} and type(item) is str and 'token=' in item) else _trace_value(item)
                 for key, item in value.items()}
     if isinstance(value, list):
         return [_trace_value(item) for item in value]

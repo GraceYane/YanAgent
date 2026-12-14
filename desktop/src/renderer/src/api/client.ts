@@ -47,6 +47,7 @@ import type {
   RosterSnapshot,
   MenuDoc,
   ArtifactListItem,
+  Artifact,
 } from '../types'
 import { getLang, t } from '../i18n'
 
@@ -164,7 +165,7 @@ class ApiClient {
     const { path: url, options } = this.carryAgent(path, rawOptions)
     // 文件授权仅经桌面主进程获取；普通网页不能借通用 CORS 直接读写本机文件。
     let workspaceToken: string | undefined
-    if (/^\/api\/(workspace\/|projects(?:[/?]|$)|attachments(?:[/?]|$)|voice\/|web\/config)/.test(path)) {
+    if (/^\/api\/(workspace\/|projects(?:[/?]|$)|attachments(?:[/?]|$)|artifacts(?:[/?]|$)|voice\/|web\/config)/.test(path)) {
       if (!window.electronAPI?.getWorkspaceToken) {
         throw new Error('当前桌面进程尚未加载工作区接口，请完全退出后重新启动桌面端；仅刷新页面无效。')
       }
@@ -176,7 +177,8 @@ class ApiClient {
       ...(workspaceToken ? { redirect: 'error' as RequestRedirect } : {}),
       // Cookies still work for browser access; the desktop app relies on the
       // Authorization header below.
-      credentials: 'include',
+      // 桌面不发送 Cookie，避免凭证跨域模式与本地接口的通配来源冲突。
+      credentials: window.electronAPI ? 'omit' : 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(this.authToken ? { Authorization: `Bearer ${this.authToken}` } : {}),
@@ -231,7 +233,7 @@ class ApiClient {
         const res = await fetch(url, {
           method: 'POST',
           body: formData,
-          credentials: 'include',
+          credentials: window.electronAPI ? 'omit' : 'include',
           headers: this.authToken ? { Authorization: `Bearer ${this.authToken}` } : undefined,
         })
         if (!res.ok) {
@@ -298,6 +300,7 @@ class ApiClient {
     request_id: string
     stream: boolean
     inline_reply?: string
+    artifacts?: Artifact[]
     speaker?: string
     user_seq?: number
     bot_seq?: number

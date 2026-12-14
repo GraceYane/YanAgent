@@ -228,7 +228,7 @@ class WorkspaceTests(unittest.TestCase):
         """真实 v3 数据库升级至 v4，已有会话/消息和执行日志不被重建。"""
         legacy_dir = self.root / 'legacy'
         with patch.object(database_module, 'CURRENT_SCHEMA_VERSION', 3), patch.object(database_module, 'MIGRATIONS', database_module.MIGRATIONS[:3]), patch.object(
-            database_module, 'REQUIRED_COLUMNS', {key: value for key, value in database_module.REQUIRED_COLUMNS.items() if key != 'workspace_projects'}):
+            database_module, 'REQUIRED_COLUMNS', {key: value for key, value in database_module.REQUIRED_COLUMNS.items() if key not in {'workspace_projects', 'artifacts', 'artifact_links'}}):
             old = Database(data_dir=legacy_dir, environ={})
             sessions = SessionStore(old, user_id='u', agent_id='a')
             asyncio.run(sessions.create('old'))

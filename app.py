@@ -13,7 +13,7 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, quote
 
 from yanagent.chat import ProviderFactory, YanAgentApplication, ensure_application_ready
 from yanagent.config import ConfigStore
@@ -142,6 +142,68 @@ class YanAgentHandler(BaseHTTPRequestHandler):
         if service is None or not hmac.compare_digest(token, service.access_token):
             raise WorkspaceAccessError()
         return service
+
+    def _artifacts_get(self, path, parsed):
+        """处理桌面索引和单文件签名下载，文件字节不走任意本机路径接口。"""
+        if path not in {'/api/artifacts', '/api/artifacts/file'}:
+            return False
+        service = self.application.artifacts
+        if service is None:
+            raise WorkspaceError()
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        self._validate_agent(self._query_text(query, 'agent_id', allow_empty=True))
+        if path == '/api/artifacts':
+            self._workspace()
+            self._json(service.list(scope=self._query_text(query, 'scope', allow_empty=True) or 'all',
+                kind=self._query_text(query, 'kind', allow_empty=True) or '', query=self._query_text(query, 'q', allow_empty=True) or '',
+                path=self._query_text(query, 'path', maximum=4096, allow_empty=True) or '',
+                offset=self._query_int(query, 'offset', default=0, minimum=0), limit=self._query_int(query, 'limit', default=48, minimum=1)))
+            return True
+        download = self._query_int(query, 'download', default=0, minimum=0)
+        if download not in {0, 1}:
+            raise WorkspaceError()
+        row, body = service.content(self._query_int(query, 'id', minimum=1),
+            self._query_int(query, 'expires', minimum=0) or 0, self._query_text(query, 'token') or '', bool(download))
+        suffix = row['path'].rsplit('.', 1)[-1].lower()
+        mime = {'image': {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp'}.get(suffix, 'application/octet-stream'),
+                'pdf': 'application/pdf', 'html': 'text/html; charset=utf-8', 'audio': {'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'ogg': 'audio/ogg', 'm4a': 'audio/mp4'}.get(suffix, 'application/octet-stream'),
+                'video': 'video/webm' if suffix == 'webm' else 'video/mp4', 'code': 'text/plain; charset=utf-8',
+                'text': 'text/plain; charset=utf-8', 'markdown': 'text/plain; charset=utf-8', 'csv': 'text/plain; charset=utf-8'}.get(row['kind'], 'application/octet-stream')
+        if row['kind'] == 'image':
+            mime = 'image/png' if body.startswith(b'\x89PNG') else 'image/jpeg' if body.startswith(b'\xff\xd8') else 'image/webp'
+        self.send_response(HTTPStatus.OK)
+        self.send_header('Content-Type', 'application/octet-stream' if download else mime)
+        self.send_header('Content-Length', str(len(body)))
+        disposition = 'attachment' if download or row['kind'] in {'file', 'office'} else 'inline'
+        filename = row['path'].replace('\\', '/').rsplit('/', 1)[-1]
+        self.send_header('Content-Disposition', f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}")
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
+    def _artifacts_post(self, path, payload):
+        """按白名单维护产物元数据，移除仅影响列表，不删除磁盘文件。"""
+        actions = {'/api/artifacts/add': {'path', 'session_id', 'turn_seq'}, '/api/artifacts/pin': {'id', 'pinned'},
+                   '/api/artifacts/rename': {'id', 'title'}, '/api/artifacts/delete': {'id'}}
+        if path not in actions:
+            return False
+        self._workspace()
+        self._validate_agent(payload.get('agent_id'))
+        if set(payload) - actions[path] - {'agent_id'} or self.application.artifacts is None:
+            raise WorkspaceError()
+        service = self.application.artifacts
+        if path.endswith('/add'):
+            item = service.record(payload.get('session_id'), payload.get('path'), turn_seq=payload.get('turn_seq'))
+            self._json({'status': 'success', 'item': item})
+        else:
+            action = path.rsplit('/', 1)[-1]
+            self._json(service.action(action, payload.get('id'), payload.get('pinned') if action == 'pin' else payload.get('title')))
+        return True
 
     def _workspace_get(self, path, parsed):
         """处理项目选择器、文件树、有限搜索及只读文本预览。"""
@@ -355,7 +417,10 @@ class YanAgentHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: object) -> None:
         """将标准库访问日志统一为包含文件和函数的中文可检索格式。"""
-        LOGGER.info("[app.py][YanAgentHandler.log_message] HTTP 访问：%s", fmt % args)
+        # 只记方法、路由和状态；查询字符串可能包含单文件签名或登录凭证。
+        status = args[1] if fmt == '"%s" %s %s' and len(args) > 1 else '<未知>'
+        LOGGER.info("[app.py][YanAgentHandler.log_message] HTTP 访问：%s %s，状态=%s",
+                    getattr(self, 'command', ''), urlparse(getattr(self, 'path', '')).path, status)
 
     def _json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         """发送 UTF-8 JSON 响应和本地桌面端需要的 CORS 头。"""
@@ -458,6 +523,8 @@ class YanAgentHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
+            if self._artifacts_get(path, parsed):
+                return
             if self._workspace_get(path, parsed):
                 return
             if path == "/stream":
@@ -536,6 +603,10 @@ class YanAgentHandler(BaseHTTPRequestHandler):
                                 refreshed.append(attachment)
                         if refreshed:
                             message['attachments'] = refreshed
+                if self.application.artifacts is not None:
+                    for message in history.get('messages', []):
+                        if message.get('role') == 'assistant' and message.get('run_id'):
+                            message['artifacts'] = self.application.artifacts.for_run(message['run_id'])
                 self._json(history)
                 return
             if path.startswith("/api/sessions/") and path.endswith("/settings"):
@@ -596,9 +667,11 @@ class YanAgentHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         request_id: str | None = None
         try:
-            if path in {'/api/attachments', '/api/voice/asr', '/api/voice/tts', '/api/web/config'}:
+            if path.startswith('/api/artifacts/') or path in {'/api/attachments', '/api/voice/asr', '/api/voice/tts', '/api/web/config'}:
                 self._workspace()
             payload = self._body()
+            if self._artifacts_post(path, payload):
+                return
             if path in {'/api/attachments', '/api/voice/asr', '/api/voice/tts', '/api/web/config'}:
                 self._media_post(path, payload)
                 return

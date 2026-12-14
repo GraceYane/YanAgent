@@ -19,6 +19,14 @@ LOGGER = logging.getLogger('yanagent.tools.files')
 BINARY_SUFFIXES = {'.docx', '.doc', '.xlsx', '.xls', '.pptx', '.pdf', '.zip', '.png', '.jpg', '.exe', '.dll'}
 
 
+class FileWriteConflictError(ToolHandlerError):
+    """以稳定错误标识报告旧版本或同时创建冲突，供模型重新读取后处理。"""
+
+    def __init__(self, message):
+        """保留可操作说明，并明确该次保存没有覆盖其他写入。"""
+        super().__init__('文件写入冲突 [file_write_conflict]：' + message)
+
+
 def json_result(value):
     """在序列化后控制体积，保留合法 JSON 和明确截断标记。"""
     encoded = json.dumps(value, ensure_ascii=False)
@@ -66,9 +74,9 @@ def atomic_write(target, content, expected_etag=None, create_parents=False):
                 _, previous = read_text(target)
                 mode = safe_stat(target).st_mode & 0o777
                 if not expected_etag or previous != expected_etag:
-                    raise ToolHandlerError('文件已存在或已变更；请先 read_file 读取最新 etag，再确认修改。')
+                    raise FileWriteConflictError('文件已存在或已变更；请先 read_file 读取最新 etag，再确认修改。')
             elif expected_etag:
-                raise ToolHandlerError('预期修改的文件已不存在，请重新检查。')
+                raise FileWriteConflictError('预期修改的文件已不存在，请重新检查。')
             temporary = '.yanagent-tool-' + uuid.uuid4().hex
             temporary_path = target.parent / temporary
             kwargs = {} if os.name == 'nt' else {'dir_fd': parent_fd}
@@ -81,7 +89,7 @@ def atomic_write(target, content, expected_etag=None, create_parents=False):
                     os.fsync(handle.fileno())
                 if exists:
                     if read_text(target)[1] != previous:
-                        raise ToolHandlerError('保存时发现外部修改，本次写入已放弃。')
+                        raise FileWriteConflictError('保存时发现外部修改，本次写入已放弃。')
                     if os.name == 'nt':
                         os.replace(temporary_path, target)
                     else:
@@ -123,7 +131,7 @@ async def edit_file(arguments):
     with FILE_LOCK:
         content, etag = read_text(target)
         if etag != arguments['expected_etag']:
-            raise ToolHandlerError('文件版本已变化，请重新读取后编辑。')
+            raise FileWriteConflictError('文件版本已变化，请重新读取后编辑。')
         count = content.count(arguments['old_text'])
         if not count or (count != 1 and not arguments.get('replace_all', False)):
             raise ToolHandlerError('旧文本没有匹配或存在多个匹配，请提供唯一片段或明确 replace_all。')
@@ -230,4 +238,4 @@ def file_definitions():
     ]
     return [ToolDefinition(name, description, {'type': 'object', 'properties': properties, 'required': required}, handler,
                            risk_level='medium' if modifies else 'low', scope='workspace', requires_confirmation=modifies,
-                           read_only=not modifies) for name, description, handler, modifies, properties, required in specifications]
+                           read_only=not modifies, parallel_safe=not modifies) for name, description, handler, modifies, properties, required in specifications]

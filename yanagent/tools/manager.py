@@ -490,7 +490,7 @@ class ToolManager:
         )
         try:
             content = await asyncio.wait_for(
-                self._invoke(definition, arguments, context),
+                self._invoke(definition, arguments, context, call_id),
                 timeout=self.timeout_seconds,
             )
         except asyncio.CancelledError:
@@ -547,14 +547,20 @@ class ToolManager:
         )
         return result
 
-    async def _invoke(self, definition, arguments, context):
+    async def _invoke(self, definition, arguments, context, call_id):
         """在当前协程绑定可信身份，完成或取消后恢复，隔离并发会话。"""
-        from .execution_context import execution_context
+        from .execution_context import execution_context, execution_call_id
         from yanagent.workspace_paths import WorkspaceError
         token = execution_context.set(context)
+        call_token = execution_call_id.set(call_id)
         try:
-            return await definition.handler(arguments)
+            content = await definition.handler(arguments)
+            artifacts = getattr(self, 'artifact_service', None)
+            if artifacts is not None and type(content) is str:
+                content = artifacts.capture(definition.name, content, context, call_id)
+            return content
         except (WorkspaceError, OSError, UnicodeError):
             raise ToolHandlerError('工作区路径无效、存在链接、文件无法访问或编码不受支持。') from None
         finally:
+            execution_call_id.reset(call_token)
             execution_context.reset(token)

@@ -17,7 +17,7 @@ from pathlib import Path
 LOGGER = logging.getLogger("yanagent.storage")
 DATA_DIR_ENV = "YANAGENT_DATA_DIR"
 DATABASE_FILENAME = "yanagent.db"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 
 class DatabaseInitializationError(RuntimeError):
@@ -206,7 +206,29 @@ MIGRATIONS += (
 )
 
 
+MIGRATIONS += (
+    Migration(version=5, name='artifact_snapshots', statements=(
+        '''CREATE TABLE artifacts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            session_id TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+            size INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            pinned_at INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(user_id, agent_id, session_id, root, path, digest))''',
+        '''CREATE TABLE artifact_links (
+            artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+            request_id TEXT NOT NULL, call_id TEXT NOT NULL, turn_seq INTEGER,
+            PRIMARY KEY(artifact_id, request_id, call_id))''',
+        'CREATE INDEX idx_artifacts_owner ON artifacts(user_id, agent_id, session_id, updated_at)',
+        'CREATE INDEX idx_artifact_links_run ON artifact_links(request_id, call_id)',
+    )),
+)
+
+
 REQUIRED_COLUMNS = {
+    'artifacts': {'id', 'user_id', 'agent_id', 'session_id', 'root', 'path', 'digest', 'size',
+                  'kind', 'title', 'source', 'created_at', 'updated_at', 'pinned_at', 'hidden'},
+    'artifact_links': {'artifact_id', 'request_id', 'call_id', 'turn_seq'},
     'workspace_projects': {'user_id', 'agent_id', 'path', 'name', 'used_at', 'sort_order'},
     "schema_migrations": {"version", "name", "checksum", "applied_at"},
     "sessions": {

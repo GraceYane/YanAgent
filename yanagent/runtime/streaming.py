@@ -666,6 +666,9 @@ class AgentRuntime:
                 "tool_call_index": index,
                 "tool_call_total": total,
             })
+            if self.application.artifacts is not None:
+                for artifact in self.application.artifacts.for_run(record.request_id, call.id):
+                    record.append('artifact', artifact)
 
         async def inject_pending_instructions() -> Sequence[Message]:
             """在无悬空 ToolCall 的检查点落库并注入追加用户指令。"""

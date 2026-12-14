@@ -9,13 +9,13 @@ YanAgent 是从 CowAgent 的桌面产品外壳中抽出的学习脚手架。项�
 - 启动 Python 骨架服务并通过 `/api/health` 健康检查。
 - 启动 CowAgent 风格的 Electron/React 桌面界面。
 - 配置 OpenAI-compatible 模型后，在聊天框发送消息并流式显示真实回答，也可停止生成。
-- 启动后自动初始化独立的 `~/.yanagent/yanagent.db` 和 Schema v2。
+- 启动后自动初始化独立的 `~/.yanagent/yanagent.db`，Schema v5 保留会话/运行数据并加入产物索引。
 - 后端已能创建、分页、重命名、置顶和删除会话，并以事务保存完整消息历史。
 - 普通与流式聊天会自动落库；同一 Session 的下一轮模型调用会携带先前完整历史。
 - 桌面会话列表、历史分页、用户消息时间线、重命名、置顶、删除和重新生成已接到 SQLite。
 - Session/Message/Run 强制使用用户、Agent 和 Session 归属；并发消息写入保持唯一序号，启动时恢复遗留 Run 为中断状态。
-- 工具系统已支持严格定义与注册、本机时间、受限计算器、统一执行，以及 `deny / ask / allow`、作用域和确认结果边界；`/api/tools` 已接通真实目录，确认 UI 尚未启用。
-- 普通与流式模型请求已统一组装可信身份、系统规则、工具说明、完整历史和当前输入，并向模型发送真实工具 Schema；两条路径共用多工具 Agent Loop、消息配对、累计 Usage、最大轮数、总超时、单工具超时和连续失败限制，流式路径会发送工具开始/结束事件。
+- 工具系统已支持严格定义与注册、本机时间、受限计算器、工作区文件/命令、联网和当前聊天文件发送，共 15 个默认工具；`deny / ask / allow`、作用域和桌面确认继续生效，`/api/tools` 接通真实目录。
+- 普通与流式模型请求已统一组装可信身份、系统规则、工具说明、完整历史和当前输入，并向模型发送真实工具 Schema；两条路径共用多工具 Agent Loop、消息配对、累计 Usage、最大轮数、总超时、单工具超时和连续失败限制，独立只读调用可有界并行，流式路径发送工具和产物事件。
 - 阅读各核心模块的接口、TODO 和验收条件，逐步替换占位实现。
 - 使用 Python 普通/流式 Provider 或离线 Fake Provider；配置、SSE、取消和错误已接到桌面 HTTP 契约。
 
@@ -89,10 +89,25 @@ npm run dev:external
 
 它会启动 Electron 桌面端，并连接你已经在 PyCharm 里启动的外部后端。调试时先启动后端，再运行这个命令。
 
+Windows 可以使用项目根目录的两个双击入口，自动触发后端启动，再启动桌面，无需手动点击 Run/Debug：
+
+- **`start-run.bat`**：向 PyCharm 发送 Shift+F10，普通运行后端，不接入断点调试器。
+- **`start-debug.bat`**：向 PyCharm 发送 Shift+F9，调试运行后端，断点仍由 PyCharm 管理。
+
+使用前保持 PyCharm 已打开 **YanAgent** 项目，顶部选中 **YanAgent Backend Debug** 配置（两个入口使用同一个配置）。采用 PyCharm 默认 Windows 快捷键；若更改过键位，需要恢复上述快捷键。脚本按项目标题和 PyCharm 进程定位窗口。IDE 有弹窗时先关闭，脚本与 PyCharm 使用相同权限；启动瞬间不要切换窗口或运行配置。配置已改但尚未保存时先保存 IDE 设置，脚本读取的是磁盘上的配置快照。
+
+脚本检查 Node/npm、桌面依赖和运行配置，触发 IDE 后最多等待约 20 秒监听，再执行 `npm run dev:external`。Debug 停在启动断点时仅提示后继续启动桌面，不会结束后端或触发健康恢复；普通 Run 启动失败则停止。已有本项目 Electron 时复用其窗口。切换 Run/Debug 前先在 PyCharm 停止原后端，端口被占用时脚本会拒绝重复启动。
+
+默认连接 `9876`；自定义端口使用 `YANAGENT_EXTERNAL_BACKEND_PORT`，并将 PyCharm 配置中的 `YAN_WEB_PORT` 设为同一端口。启动失败会保留窗口供查看日志。两个 BAT 都支持 `--check`：只检查环境、配置、PyCharm 窗口定位和健康接口，不激活窗口、不发送快捷键、不启动后端或桌面；健康检查返回 0 表示就绪，1 表示无响应。
+
 
 桌面端会自动从上一级目录启动 `app.py`。已有 `node_modules` 时，后续只需要执行 `npm run dev`。
 
 ## 推荐开发顺序
+
+当前开发进度以 [开发需求与实施计划](docs/DEVELOPMENT_REQUIREMENTS.md) 为准；P06-01～06 已实现，下一项 P07-01，P05/P06 的整体产品验收仍有待补项。
+
+P06-06 已接通 [产物与并行](docs/P06_06_ARTIFACTS_PARALLEL.md)：文件写入、编辑或下载后自动收录；命令生成的文件可通过 `send_file` 展示为聊天卡片，并在产物页预览、下载、置顶和改显示名。重启后端及桌面后，可以试“在当前工作区生成报告.md，写一段项目说明，并把文件发给我”。本次新增 31 项专项、全量 379 项离线测试及完整桌面构建通过，独立 Edge 中的实际产物界面点击通过。
 
 以 [开发需求与实施计划](docs/DEVELOPMENT_REQUIREMENTS.md) 为后续开发的主要依据，按任务编号逐项推进。
 
@@ -104,7 +119,7 @@ npm run dev:external
 6. P06～P10：多模型、完整工具、Skills、MCP、记忆知识库和 Multi-Agent。
 7. P11～P12：Web、多渠道、定时、桌面交付与功能对照验收。
 
-P01～P04 均已完成。P01 阶段验收见 [P01 验证与文档](docs/P01_06_VERIFICATION.md)；P02 实现见 [数据库基础](docs/P02_01_DATABASE.md)、[会话与消息存储](docs/P02_02_SESSION_STORE.md)、[历史与上下文接通](docs/P02_03_HISTORY_CONTEXT.md)、[桌面会话联调](docs/P02_04_DESKTOP_SESSIONS.md)和[隔离与恢复](docs/P02_05_ISOLATION_RECOVERY.md)；P03 实现见 [工具注册与统一 Schema](docs/P03_01_TOOL_REGISTRY.md)、[安全示例工具](docs/P03_02_SAFE_TOOLS.md)、[统一工具执行](docs/P03_03_TOOL_EXECUTION.md)、[工具权限基础](docs/P03_04_PERMISSION_FOUNDATION.md)和[工具列表与阶段验收](docs/P03_05_TOOL_INTERFACE.md)；P04 实现见 [Prompt 与上下文组装](docs/P04_01_PROMPT_CONTEXT.md)、[非流式 Agent Loop](docs/P04_02_NON_STREAMING_LOOP.md)、[多调用与限制](docs/P04_03_MULTI_CALL_LIMITS.md)、[流式循环](docs/P04_04_STREAMING_LOOP.md)和[桌面与持久化联调](docs/P04_05_DESKTOP_PERSISTENCE.md)。当前共 211 项测试通过，真实 DeepSeek 时间工具闭环与桌面生产构建通过；下一项任务是 **P05-01：Bridge 收口**，确认 UI 仍待 P05-03。
+P01～P04 均已完成。P01 阶段验收见 [P01 验证与文档](docs/P01_06_VERIFICATION.md)；P02 实现见 [数据库基础](docs/P02_01_DATABASE.md)、[会话与消息存储](docs/P02_02_SESSION_STORE.md)、[历史与上下文接通](docs/P02_03_HISTORY_CONTEXT.md)、[桌面会话联调](docs/P02_04_DESKTOP_SESSIONS.md)和[隔离与恢复](docs/P02_05_ISOLATION_RECOVERY.md)；P03 实现见 [工具注册与统一 Schema](docs/P03_01_TOOL_REGISTRY.md)、[安全示例工具](docs/P03_02_SAFE_TOOLS.md)、[统一工具执行](docs/P03_03_TOOL_EXECUTION.md)、[工具权限基础](docs/P03_04_PERMISSION_FOUNDATION.md)和[工具列表与阶段验收](docs/P03_05_TOOL_INTERFACE.md)；P04 实现见 [Prompt 与上下文组装](docs/P04_01_PROMPT_CONTEXT.md)、[非流式 Agent Loop](docs/P04_02_NON_STREAMING_LOOP.md)、[多调用与限制](docs/P04_03_MULTI_CALL_LIMITS.md)、[流式循环](docs/P04_04_STREAMING_LOOP.md)和[桌面与持久化联调](docs/P04_05_DESKTOP_PERSISTENCE.md)。以上为早期阶段文档入口，最新阶段和测试证据见本文当前进度及开发需求文档。
 
 可在项目根目录运行本次配置演示（使用无效测试密钥，不请求网络）：
 

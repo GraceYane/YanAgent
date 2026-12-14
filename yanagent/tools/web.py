@@ -279,5 +279,5 @@ class WebTools:
             ('browser_session', '需确认：独立浏览器打开/读取/关闭动态网页，支持Cookie但不使用个人浏览器登录；只允许公网GET，不支持表单提交或任意脚本。', self.browser, {'url': url, 'action': {'type': 'string', 'enum': ['open', 'read', 'close']}}, [], True),
         ]
         return [ToolDefinition(name, description, {'type': 'object', 'properties': props, 'required': required}, handler,
-            scope='workspace', read_only=not confirm, risk_level='medium' if confirm else 'low', requires_confirmation=confirm)
+            scope='workspace', read_only=not confirm, parallel_safe=not confirm, risk_level='medium' if confirm else 'low', requires_confirmation=confirm)
             for name, description, handler, props, required, confirm in specs]

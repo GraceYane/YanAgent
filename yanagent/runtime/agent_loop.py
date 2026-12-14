@@ -34,6 +34,7 @@ from yanagent.retries import retry_delay
 from yanagent.models.provider import ModelProvider
 from yanagent.sessions.store import SessionStore
 from yanagent.sessions.executions import ExecutionStore, tool_fingerprint
+from yanagent.runtime.parallel import next_tool_batch
 from yanagent.tools.manager import ToolManager
 from yanagent.tools.permissions import (
     ToolConfirmationRequest,
@@ -268,7 +269,7 @@ class AgentLoop:
         recovery_tool_attempts: dict[str, int],
         recovery_tool_results: dict[str, ToolResult],
     ) -> AgentLoopResult:
-        """执行已校验的内部循环；同轮调用顺序执行并保持完整消息配对。"""
+        """执行有界工具分组；独立只读调用可并发，消息保持模型原序及完整配对。"""
         turns = 0
         usage: Usage = deepcopy(initial_usage)
         consecutive_failures = 0
@@ -423,186 +424,102 @@ class AgentLoop:
             failure_limit_reached = False
             total_limit_reached = False
             current_tool_messages: list[Message] = []
-            for index, call in enumerate(reply.tool_calls):
-                tool_started_at = asyncio.get_running_loop().time()
-                if self.on_tool_start is not None:
-                    self.on_tool_start(
-                        call,
-                        turns,
-                        index,
-                        len(reply.tool_calls),
+            next_index = 0
+            while next_index < len(reply.tool_calls):
+                # 熔断余量也是在途上限：已达到限制后不启动新的调用。
+                capacity = max(1, min(4, self.max_consecutive_tool_failures - consecutive_failures))
+                if permission_mode == 'ask':
+                    capacity = 1  # 确认界面按调用逐一处理，不并发弹出多个确认请求。
+                batch = next_tool_batch(reply.tool_calls, next_index, self.tools, capacity)
+                current_usage = estimate_context_usage(
+                    messages=[*request_messages, assistant, *current_tool_messages],
+                    tools=schemas, reserved_output=reserved_output_tokens,
+                )
+                available = max(0, context_window_tokens - current_usage.total_tokens - 16 * len(batch))
+                # 同组结果预先均分预算，不能让并发调用分别花掉全部剩余上下文。
+                max_result_chars = int(available / 1.08 / len(batch))
+                skip_reason = ('timeout' if total_limit_reached or deadline <= asyncio.get_running_loop().time()
+                               else 'failures' if failure_limit_reached else None)
+                LOGGER.info('[agent_loop.py][AgentLoop._run_loop] 工具执行分组，request_id=%s，组大小=%d，并行=%s，起始序号=%d',
+                            request_id, len(batch), len(batch) > 1, next_index)
+                tasks = [asyncio.create_task(self._execute_tool_call(
+                    call=call, index=index, total=len(reply.tool_calls), turn=turns,
+                    request_id=request_id, permission_mode=permission_mode,
+                    permission_context=permission_context, deadline=deadline,
+                    max_result_chars=max_result_chars, tool_attempts=tool_attempts,
+                    tool_results=tool_results, skip_reason=skip_reason,
+                )) for index, call in batch]
+                try:
+                    outcomes = await asyncio.gather(*tasks)
+                except BaseException:
+                    # 取消必须传播至全部在途工具，并等它们完成取消清理后退出。
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
+                for (index, call), (result, execution_time, timed_out) in zip(batch, outcomes):
+                    total_limit_reached = total_limit_reached or timed_out
+                    if not total_limit_reached:
+                        consecutive_failures = (
+                            consecutive_failures + 1 if result.is_error else 0
+                        )
+                        if consecutive_failures >= self.max_consecutive_tool_failures:
+                            failure_limit_reached = True
+
+                    if self.executions is not None:
+                        await self.executions.finish(
+                            self.executions.tool_step_id(request_id, call.id), result=result,
+                            duration_ms=int(execution_time * 1000),
+                        )
+                    tool_message = result.to_message()
+                    tool_message.name = call.name
+                    tool_message.metadata.update({
+                        "request_id": request_id,
+                        "model_turn": turns,
+                        "tool_name": call.name,
+                        "tool_call_index": index,
+                        "execution_time": execution_time,
+                    })
+                    has_pending_calls = index + 1 < len(reply.tool_calls)
+                    self._validate_next(
+                        working,
+                        tool_message,
+                        allow_pending=has_pending_calls,
                     )
-                remaining = deadline - asyncio.get_running_loop().time()
-                if total_limit_reached or remaining <= 0:
-                    total_limit_reached = True
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        content="Agent 循环总超时，本次工具调用未执行完成。",
-                        is_error=True,
+                    await self._append(
+                        session_id,
+                        [tool_message],
+                        request_id=request_id,
+                        stage="tool_result",
                     )
-                    LOGGER.warning(
-                        "[agent_loop.py][AgentLoop._run_loop] 总超时后补齐工具失败结果，"
-                        "request_id=%s，turn=%d，call_index=%d/%d，call_id=%s，tool=%s",
-                        request_id,
-                        turns,
-                        index + 1,
-                        len(reply.tool_calls),
-                        call.id,
-                        call.name,
-                    )
-                elif failure_limit_reached:
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        content="此前工具连续失败已达到限制，本次调用未执行。",
-                        is_error=True,
-                    )
-                    LOGGER.warning(
-                        "[agent_loop.py][AgentLoop._run_loop] 连续失败熔断后跳过同轮剩余工具，"
-                        "request_id=%s，turn=%d，call_index=%d/%d，call_id=%s，tool=%s",
-                        request_id,
-                        turns,
-                        index + 1,
-                        len(reply.tool_calls),
-                        call.id,
-                        call.name,
-                    )
-                else:
+                    working.append(Message.from_dict(tool_message.to_dict()))
+                    current_tool_messages.append(tool_message)
+                    if self.on_tool_end is not None:
+                        self.on_tool_end(
+                            call,
+                            result,
+                            turns,
+                            index,
+                            len(reply.tool_calls),
+                            execution_time,
+                        )
                     LOGGER.info(
-                        "[agent_loop.py][AgentLoop._run_loop] 按模型顺序执行工具，"
-                        "request_id=%s，turn=%d，call_index=%d/%d，call_id=%s，tool=%s",
+                        "[agent_loop.py][AgentLoop._run_loop] Tool Result 已保存并回写模型上下文，"
+                        "request_id=%s，turn=%d，call_index=%d/%d，call_id=%s，tool=%s，"
+                        "is_error=%s，连续失败数=%d，结果字符数=%d",
                         request_id,
                         turns,
                         index + 1,
                         len(reply.tool_calls),
                         call.id,
                         call.name,
+                        result.is_error,
+                        consecutive_failures,
+                        len(result.content),
                     )
-                    try:
-                        current_usage = estimate_context_usage(
-                            messages=[*request_messages, assistant, *current_tool_messages],
-                            tools=schemas,
-                            reserved_output=reserved_output_tokens,
-                        )
-                        available_result_tokens = max(
-                            0,
-                            context_window_tokens - current_usage.total_tokens - 16,
-                        )
-                        max_result_chars = int(available_result_tokens / 1.08)
-                        fingerprint = self._tool_fingerprint(call)
-                        count = tool_attempts.get(fingerprint, 0)
-                        definition = self.tools.get(call.name)
-                        # 状态轮询没有新副作用，由总轮数/总时间限制，避免三次查询后误判长构建失败。
-                        limit = (self.max_model_turns if call.name == 'process_status' and definition is not None and definition.read_only
-                                 else 3 if definition is not None and definition.read_only else 1)
-                        if count >= limit:
-                            previous = tool_results.get(fingerprint)
-                            detail = (
-                                f"上次记录为{'失败' if previous.is_error else '成功'}："
-                                f"{previous.content[:512]}"
-                                if previous is not None else "此前结果不确定。"
-                            )
-                            result = ToolResult(
-                                tool_call_id=call.id,
-                                content=f"本 Run 内相同工具和参数已达到执行上限，本次未执行。{detail}"
-                                "请根据已有结果继续，禁止盲目重复操作；必要时请用户核对。",
-                                is_error=True,
-                            )
-                            LOGGER.warning(
-                                "[agent_loop.py][AgentLoop._run_loop] 拦截重复工具请求，"
-                                "request_id=%s，tool=%s，已尝试=%d，上限=%d",
-                                request_id, call.name, count, limit,
-                            )
-                        else:
-                            # 调用前登记：即使超时或异常也不能假定写操作没有副作用。
-                            tool_attempts[fingerprint] = count + 1
 
-                            async def mark_executing() -> None:
-                                """权限批准后，先持久化执行状态再允许 handler 开始。"""
-                                if self.executions is not None:
-                                    await self.executions.start_tool(request_id, call.id)
-
-                            result = await asyncio.wait_for(
-                                self.tools.execute(
-                                    call,
-                                    permission_mode=permission_mode,
-                                    permission_context=permission_context,
-                                    confirmation_handler=self.confirmation_handler,
-                                    max_result_chars=max_result_chars,
-                                    on_execute=mark_executing,
-                                ),
-                                timeout=remaining,
-                            )
-                            tool_results[fingerprint] = deepcopy(result)
-                    except (TimeoutError, asyncio.TimeoutError):
-                        total_limit_reached = True
-                        result = ToolResult(
-                            tool_call_id=call.id,
-                            content="Agent 循环总超时，本次工具调用未执行完成。",
-                            is_error=True,
-                        )
-
-                if not total_limit_reached:
-                    consecutive_failures = (
-                        consecutive_failures + 1 if result.is_error else 0
-                    )
-                    if consecutive_failures >= self.max_consecutive_tool_failures:
-                        failure_limit_reached = True
-
-                execution_time = max(
-                    0.0,
-                    asyncio.get_running_loop().time() - tool_started_at,
-                )
-                if self.executions is not None:
-                    await self.executions.finish(
-                        self.executions.tool_step_id(request_id, call.id), result=result,
-                        duration_ms=int(execution_time * 1000),
-                    )
-                tool_message = result.to_message()
-                tool_message.name = call.name
-                tool_message.metadata.update({
-                    "request_id": request_id,
-                    "model_turn": turns,
-                    "tool_name": call.name,
-                    "tool_call_index": index,
-                    "execution_time": execution_time,
-                })
-                has_pending_calls = index + 1 < len(reply.tool_calls)
-                self._validate_next(
-                    working,
-                    tool_message,
-                    allow_pending=has_pending_calls,
-                )
-                await self._append(
-                    session_id,
-                    [tool_message],
-                    request_id=request_id,
-                    stage="tool_result",
-                )
-                working.append(Message.from_dict(tool_message.to_dict()))
-                current_tool_messages.append(tool_message)
-                if self.on_tool_end is not None:
-                    self.on_tool_end(
-                        call,
-                        result,
-                        turns,
-                        index,
-                        len(reply.tool_calls),
-                        execution_time,
-                    )
-                LOGGER.info(
-                    "[agent_loop.py][AgentLoop._run_loop] Tool Result 已保存并回写模型上下文，"
-                    "request_id=%s，turn=%d，call_index=%d/%d，call_id=%s，tool=%s，"
-                    "is_error=%s，连续失败数=%d，结果字符数=%d",
-                    request_id,
-                    turns,
-                    index + 1,
-                    len(reply.tool_calls),
-                    call.id,
-                    call.name,
-                    result.is_error,
-                    consecutive_failures,
-                    len(result.content),
-                )
+                next_index += len(batch)
 
             if total_limit_reached:
                 self._raise_total_timeout(request_id)
@@ -616,6 +533,56 @@ class AgentLoop:
                     self.max_consecutive_tool_failures,
                 )
                 raise AgentLoopConsecutiveFailuresError()
+
+    async def _execute_tool_call(
+        self, *, call, index, total, turn, request_id, permission_mode, permission_context,
+        deadline, max_result_chars, tool_attempts, tool_results, skip_reason,
+    ):
+        """执行单个已分组调用；保留权限、去重、总期限和每工具执行状态。"""
+        started = asyncio.get_running_loop().time()
+        if self.on_tool_start is not None:
+            self.on_tool_start(call, turn, index, total)
+        remaining = deadline - asyncio.get_running_loop().time()
+        timed_out = skip_reason == 'timeout' or remaining <= 0
+        if timed_out:
+            result = ToolResult(call.id, 'Agent 循环总超时，本次工具调用未执行完成。', True)
+        elif skip_reason == 'failures':
+            result = ToolResult(call.id, '此前工具连续失败已达到限制，本次调用未执行。', True)
+        else:
+            fingerprint = self._tool_fingerprint(call)
+            count = tool_attempts.get(fingerprint, 0)
+            definition = self.tools.get(call.name)
+            limit = (self.max_model_turns if call.name == 'process_status' and definition is not None and definition.read_only
+                     else 3 if definition is not None and definition.read_only else 1)
+            if count >= limit:
+                previous = tool_results.get(fingerprint)
+                detail = (f"上次记录为{'失败' if previous.is_error else '成功'}：{previous.content[:512]}"
+                          if previous is not None else '此前结果不确定。')
+                result = ToolResult(call.id, '本 Run 内相同工具和参数已达到执行上限，本次未执行。' + detail +
+                                    '请根据已有结果继续，禁止盲目重复操作；必要时请用户核对。', True)
+                LOGGER.warning('[agent_loop.py][AgentLoop._execute_tool_call] 拦截重复工具，run=%s，tool=%s，尝试=%d',
+                               request_id, call.name, count)
+            else:
+                # 在首次等待之前登记计数；同指纹调用由分组器隔开。
+                tool_attempts[fingerprint] = count + 1
+
+                async def mark_executing():
+                    """权限放行后先保存运行状态，随后才允许 handler 开始。"""
+                    if self.executions is not None:
+                        await self.executions.start_tool(request_id, call.id)
+
+                try:
+                    result = await asyncio.wait_for(self.tools.execute(
+                        call, permission_mode=permission_mode, permission_context=permission_context,
+                        confirmation_handler=self.confirmation_handler, max_result_chars=max_result_chars,
+                        on_execute=mark_executing,
+                    ), timeout=remaining)
+                    tool_results[fingerprint] = deepcopy(result)
+                except (TimeoutError, asyncio.TimeoutError):
+                    timed_out = True
+                    result = ToolResult(call.id, 'Agent 循环总超时，本次工具调用未执行完成。', True)
+        duration = max(0.0, asyncio.get_running_loop().time() - started)
+        return result, duration, timed_out
 
     @staticmethod
     def _tool_fingerprint(call: ToolCall) -> str:

@@ -136,6 +136,11 @@ const ArtifactPreview: React.FC<ArtifactPreviewProps> = ({ item, onJump, resizin
   const canReveal = item.exists && !!item.abs_path && !!window.electronAPI?.revealPath
 
   const openExternally = async () => {
+    // 索引产物展示不可变快照，避免外部打开同名但已被修改的源文件。
+    if (item.preview_url.startsWith('/api/artifacts/file?')) {
+      window.open(apiClient.getPreviewUrl(item.preview_url || item.raw_url), '_blank')
+      return
+    }
     // The desktop hands the file to the system app; the browser is the fallback.
     if (item.abs_path && window.electronAPI?.openPath) {
       const err = await window.electronAPI.openPath(item.abs_path)

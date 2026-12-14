@@ -126,6 +126,8 @@ class DatabaseSchemaTests(unittest.TestCase):
         legacy_columns["messages"].remove("is_error")
         legacy_columns.pop("run_steps", None)
         legacy_columns.pop('workspace_projects', None)
+        legacy_columns.pop('artifacts', None)
+        legacy_columns.pop('artifact_links', None)
         with (
             patch.object(database_module, "CURRENT_SCHEMA_VERSION", 1),
             patch.object(database_module, "MIGRATIONS", (first_migration,)),
@@ -195,7 +197,7 @@ class DatabaseSchemaTests(unittest.TestCase):
     def test_v2_database_upgrades_to_durable_steps_without_losing_runs(self) -> None:
         """Schema v2 原有 Run 升级后仍存在，并创建 v3 执行日志表。"""
         legacy_columns = {table: set(columns) for table, columns in database_module.REQUIRED_COLUMNS.items()
-                          if table not in {'run_steps', 'workspace_projects'}}
+                          if table not in {'run_steps', 'workspace_projects', 'artifacts', 'artifact_links'}}
         with (
             patch.object(database_module, 'CURRENT_SCHEMA_VERSION', 2),
             patch.object(database_module, 'MIGRATIONS', database_module.MIGRATIONS[:2]),
