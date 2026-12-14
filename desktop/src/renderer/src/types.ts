@@ -1031,6 +1031,19 @@ export interface SkillInfo {
   installed_at?: number
   ships_with_install?: boolean
   deletable?: boolean
+  /** 本地发现阶段尚未接入执行及生命周期，界面保持只读。 */
+  discovery_only?: boolean
+  revision?: string
+  file_path?: string
+}
+
+export interface SkillDiscoveryResult {
+  status: string
+  skills: SkillInfo[]
+  complete: boolean
+  discovery_only: boolean
+  diagnostics: Array<{ source: string; path: string; code: string; message: string }>
+  roots: Array<{ source: string; path: string; status: string }>
 }
 
 /** What an installer records about a skill it installs; every field is optional. */

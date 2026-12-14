@@ -645,7 +645,13 @@ class YanAgentHandler(BaseHTTPRequestHandler):
                 self._json(self.application.tools_payload())
                 return
             if path == "/api/skills":
-                self._json({"status": "success", "skills": []})
+                self._workspace()
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                self._validate_agent(self._query_text(query, 'agent_id', allow_empty=True))
+                if set(query) - {'agent_id', 'session_id'}:
+                    raise RequestValidationError(reason='unknown_field', field='query')
+                session_id = self._query_text(query, 'session_id', maximum=128, allow_empty=True) or ''
+                self._json(self.application.skills_payload(session_id))
                 return
             if path == "/api/mcp/servers":
                 self._json({"status": "success", "servers": []})

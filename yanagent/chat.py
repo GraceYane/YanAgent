@@ -127,6 +127,8 @@ class YanAgentApplication:
         )
         self.session_store = session_store
         self.workspaces = WorkspaceService(session_store) if session_store is not None else None
+        from yanagent.skills import SkillService
+        self.skills = SkillService(self.workspaces) if self.workspaces is not None else None
         from yanagent.artifacts import ArtifactService
         self.artifacts = ArtifactService(self.workspaces) if self.workspaces is not None else None
         from yanagent.media import MediaService
@@ -163,6 +165,13 @@ class YanAgentApplication:
             raise TypeError("context_builder 必须是 PromptContextBuilder")
         self.context_builder = context_builder
         self._config_lock = threading.RLock()
+
+    def skills_payload(self, session_id='') -> dict[str, Any]:
+        """返回当前身份与会话工作区的只读 Skill 发现目录，不参与模型请求。"""
+        if self.skills is None:
+            return {'status': 'success', 'skills': [], 'diagnostics': [], 'overrides': [],
+                    'roots': [], 'complete': True, 'discovery_only': True}
+        return self.skills.discover(session_id).to_dict()
 
     def tools_payload(self) -> dict[str, Any]:
         """返回桌面工具页使用的注册目录，不暴露 handler、参数或权限内部字段。"""

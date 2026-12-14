@@ -32,7 +32,7 @@ YanAgent 是从 CowAgent 的桌面产品外壳中抽出的学习脚手架。项�
 | Prompt 与上下文 | `yanagent/context.py`、`yanagent/chat.py` | P04-01 已统一身份、系统规则、工具说明、完整历史、当前输入和普通/流式 Provider 参数 |
 | 长期记忆 | `yanagent/memory/service.py` | 接口保留，实现为空 |
 | MCP Client | `yanagent/mcp/client.py` | 接口保留，实现为空 |
-| Skills | `yanagent/skills/loader.py` | 接口保留，实现为空 |
+| Skills | `yanagent/skills/loader.py`、`frontmatter.py`、`service.py` | P07-01 已实现本地发现、校验、来源覆盖和只读目录；Prompt/按需加载、启停与安装仍待后续阶段 |
 | Multi-Agent | `yanagent/multi_agent/coordinator.py` | 接口保留，实现为空 |
 | 多渠道接入 | 未复制 | 需要后续自行设计 |
 
@@ -105,7 +105,9 @@ Windows 可以使用项目根目录的两个双击入口，自动触发后端启
 
 ## 推荐开发顺序
 
-当前开发进度以 [开发需求与实施计划](docs/DEVELOPMENT_REQUIREMENTS.md) 为准；P06-01～06 已实现，下一项 P07-01，P05/P06 的整体产品验收仍有待补项。
+当前开发进度以 [开发需求与实施计划](docs/DEVELOPMENT_REQUIREMENTS.md) 为准；P06-01～06 和 P07-01 已实现，下一项 P07-02，P05/P06 的整体产品验收仍有待补项。
+
+P07-01 已接通 [本地 Skill 发现](docs/P07_01_LOCAL_DISCOVERY.md)：工作区 `.yanagent/skills/<name>/SKILL.md` 覆盖当前用户库，再覆盖内置库；校验必填 Frontmatter，报告无效文件和重名。重启后端与桌面可在能力页看到内置 `workspace-overview` 及当前会话目录，标记“已发现，未启用”。当前不向模型注入 Skill，也不提供启停安装。新增 31 项专项、全量 410 项离线测试、完整桌面构建及独立 Edge 只读目录烟测通过。
 
 P06-06 已接通 [产物与并行](docs/P06_06_ARTIFACTS_PARALLEL.md)：文件写入、编辑或下载后自动收录；命令生成的文件可通过 `send_file` 展示为聊天卡片，并在产物页预览、下载、置顶和改显示名。重启后端及桌面后，可以试“在当前工作区生成报告.md，写一段项目说明，并把文件发给我”。本次新增 31 项专项、全量 379 项离线测试及完整桌面构建通过，独立 Edge 中的实际产物界面点击通过。
 

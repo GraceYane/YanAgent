@@ -35,7 +35,8 @@ import type { LucideIcon } from 'lucide-react'
 import { t } from '../i18n'
 import apiClient from '../api/client'
 import type { ApiResult } from '../api/client'
-import type { ToolInfo, SkillInfo, SkillContent, SkillFileEntry, McpServerConfig } from '../types'
+import type { ToolInfo, SkillInfo, SkillContent, SkillFileEntry, McpServerConfig, SkillDiscoveryResult } from '../types'
+import { useSessionStore } from '../store/sessionStore'
 import { Toggle } from './settings/primitives'
 import Markdown from '../components/Markdown'
 import { DocActions, DocEditor, DocNotice, DocView } from '../components/DocEditor'
@@ -380,6 +381,10 @@ const iconBtnClass = 'flex-shrink-0 p-1 -my-1 rounded text-content-tertiary tran
 const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
   const [tools, setTools] = useState<ToolInfo[]>([])
   const [skills, setSkills] = useState<SkillInfo[]>([])
+  const activeSessionId = useSessionStore((s) => s.activeId)
+  const [discoveryOnly, setDiscoveryOnly] = useState(false)
+  const [skillDiagnostics, setSkillDiagnostics] = useState<SkillDiscoveryResult['diagnostics']>([])
+  const skillLoadSequence = useRef(0)
   const [servers, setServers] = useState<McpServerConfig[]>([])
   const [loading, setLoading] = useState(true)
   const [toolsExpanded, setToolsExpanded] = useState(false)
@@ -440,33 +445,40 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
   }, [servers])
 
   const loadData = async () => {
+    // 切换会话后丢弃旧目录响应，不能让另一个工作区的慢扫描覆盖当前视图。
+    const sequence = ++skillLoadSequence.current
     try {
       setLoading(true)
       setMcpError('')
+      setSkillError('')
       const [toolsData, skillsData, mcpData] = await Promise.all([
         apiClient.getTools(),
-        apiClient.getSkills(),
+        apiClient.discoverSkills(activeSessionId),
         // A broken mcp.json must not take the tools and skills lists down with it.
         apiClient.getMcpServers().catch((err: Error) => {
           setMcpError(`${t('mcp_load_failed')}: ${err.message}`)
           return { servers: [] as McpServerConfig[] }
         }),
       ])
+      if (sequence !== skillLoadSequence.current) return
       setTools(toolsData || [])
-      setSkills(skillsData || [])
+      setSkills(skillsData.skills || [])
+      setDiscoveryOnly(skillsData.discovery_only === true)
+      setSkillDiagnostics(skillsData.diagnostics || [])
       setServers(mcpData.servers || [])
     } catch (err) {
-      console.error('Failed to load skills:', err)
+      if (sequence === skillLoadSequence.current) setSkillError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (sequence === skillLoadSequence.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     apiClient.setBaseUrl(baseUrl)
     void loadData()
+    return () => { skillLoadSequence.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseUrl])
+  }, [baseUrl, activeSessionId])
 
   // Keyed on the skill rather than on the open file: moving between two files
   // of one skill must not refetch the tree they are both listed in. The tree is
@@ -563,7 +575,10 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
   }
 
   const reloadSkills = async () => {
-    setSkills((await apiClient.getSkills()) || [])
+    const data = await apiClient.discoverSkills(activeSessionId)
+    setSkills(data.skills || [])
+    setDiscoveryOnly(data.discovery_only === true)
+    setSkillDiagnostics(data.diagnostics || [])
   }
 
   const onSkillsInstalled = (names: string[]) => {
@@ -840,7 +855,7 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                     count={skills.length}
                     action={
                       <>
-                        {!product.skills?.uploadOnly && (
+                        {!discoveryOnly && !product.skills?.uploadOnly && (
                           <a
                             href={SKILL_HUB_URL}
                             target="_blank"
@@ -852,14 +867,20 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                             <ExternalLink size={10} className="opacity-60" />
                           </a>
                         )}
-                        <ActionBtn onClick={() => setAddingSkill(true)}>
+                        {!discoveryOnly && <ActionBtn onClick={() => setAddingSkill(true)}>
                           <Plus size={12} />
                           {t(Market ? 'skill_install_btn' : 'skill_add')}
-                        </ActionBtn>
+                        </ActionBtn>}
                       </>
                     }
                   >
                     {skillError && <p className="mb-3 text-sm text-danger">{skillError}</p>}
+                    {discoveryOnly && <p className="mb-3 text-xs text-content-tertiary">{t('skill_discovery_notice')}</p>}
+                    {skillDiagnostics.length > 0 && <details className="mb-3 text-xs text-content-tertiary">
+                      <summary className="cursor-pointer">{t('skill_scan_diagnostics')} ({skillDiagnostics.length})</summary>
+                      <ul className="mt-2 space-y-1">{skillDiagnostics.map((item, index) =>
+                        <li key={index}>{item.source} / {item.path}：{item.message}</li>)}</ul>
+                    </details>}
                     {skills.length === 0 ? (
                       <EmptyState icon={Zap} title={t('skills_empty')} hint={t(product.skills?.uploadOnly ? 'skills_empty_hint_upload' : 'skills_empty_hint')} tone="accent" />
                     ) : (
@@ -867,13 +888,13 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                         {visibleSkills.map((skill) => (
                           <div
                             key={skill.name}
-                            onClick={() =>
+                            onClick={skill.discovery_only ? undefined : () =>
                               void skillEditor
                                 .getState()
                                 .open({ name: skill.name, label: skillLabel(skill).name })
                             }
-                            title={t('skill_open_hint')}
-                            className={`${cardClass} cursor-pointer transition-all ${
+                            title={skill.discovery_only ? skill.file_path : t('skill_open_hint')}
+                            className={`${cardClass} ${skill.discovery_only ? 'cursor-default' : 'cursor-pointer'} transition-all ${
                               freshSkills.has(skill.name)
                                 ? 'border-accent shadow-[0_0_0_3px_var(--accent-soft)]'
                                 : 'hover:border-strong'
@@ -885,7 +906,7 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                                 <span className="text-sm font-medium text-content truncate flex-1">
                                   {skillLabel(skill).name}
                                 </span>
-                                <button
+                                {!skill.discovery_only && <button
                                   type="button"
                                   title={t('skill_edit_hint')}
                                   onClick={(e) => {
@@ -895,7 +916,7 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                                   className={`${iconBtnClass} hover:text-content-secondary`}
                                 >
                                   <Pencil size={11} />
-                                </button>
+                                </button>}
                                 {skill.deletable && (
                                   <button
                                     type="button"
@@ -910,10 +931,14 @@ const SkillsPage: React.FC<SkillsPageProps> = ({ baseUrl }) => {
                                   </button>
                                 )}
                                 <span onClick={(e) => e.stopPropagation()}>
-                                  <Toggle checked={skill.enabled} onChange={(v) => toggle(skill, v)} />
+                                  {skill.discovery_only ? <span className="text-xs text-content-tertiary">{t('skill_discovered')}</span>
+                                    : <Toggle checked={skill.enabled} onChange={(v) => toggle(skill, v)} />}
                                 </span>
                               </div>
                               <p className="text-xs text-content-tertiary leading-relaxed line-clamp-2">{skillLabel(skill).description || '--'}</p>
+                              {skill.discovery_only && <p className="mt-1 text-xs text-content-tertiary">
+                                {t('skill_source')}：{t(skill.source === 'workspace' ? 'skill_source_workspace' : skill.source === 'user' ? 'skill_source_user' : 'skill_source_builtin')}
+                              </p>}
                             </div>
                           </div>
                         ))}

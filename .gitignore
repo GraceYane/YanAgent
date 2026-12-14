@@ -87,3 +87,7 @@ docker/agent-mail-data/
 /.yan-artifacts-*/
 /.yan-artifacts-http-*/
 /.yan-renderer-*/
+/.yan-skills-*/
+/.yan-skill-service-*/
+/.yan-skill-http-*/
+/.yan-skill-renderer-*/

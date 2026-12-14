@@ -3,6 +3,7 @@ import type {
   ChannelInfo,
   ChannelAction,
   SkillInfo,
+  SkillDiscoveryResult,
   SkillInstallMeta,
   SkillContent,
   SkillFileEntry,
@@ -165,7 +166,7 @@ class ApiClient {
     const { path: url, options } = this.carryAgent(path, rawOptions)
     // 文件授权仅经桌面主进程获取；普通网页不能借通用 CORS 直接读写本机文件。
     let workspaceToken: string | undefined
-    if (/^\/api\/(workspace\/|projects(?:[/?]|$)|attachments(?:[/?]|$)|artifacts(?:[/?]|$)|voice\/|web\/config)/.test(path)) {
+    if (/^\/api\/(workspace\/|projects(?:[/?]|$)|attachments(?:[/?]|$)|artifacts(?:[/?]|$)|skills(?:[/?]|$)|voice\/|web\/config)/.test(path)) {
       if (!window.electronAPI?.getWorkspaceToken) {
         throw new Error('当前桌面进程尚未加载工作区接口，请完全退出后重新启动桌面端；仅刷新页面无效。')
       }
@@ -1031,9 +1032,15 @@ class ApiClient {
   // is a separate concern handled on the Agents page, which passes an explicit
   // agentId to read/write that Agent's subset.
   async getSkills(agentId?: string): Promise<SkillInfo[]> {
-    const path = agentId ? `/api/skills?agent_id=${encodeURIComponent(agentId)}` : '/api/skills'
-    const data = await this.request<{ status: string; skills: SkillInfo[] }>(path)
-    return data.skills
+    return (await this.discoverSkills('', agentId)).skills
+  }
+
+  /** 读取当前会话的本地 Skill 元数据和诊断，不提交安装或启停动作。 */
+  async discoverSkills(sessionId = '', agentId?: string): Promise<SkillDiscoveryResult> {
+    const query = new URLSearchParams()
+    if (agentId) query.set('agent_id', agentId)
+    if (sessionId) query.set('session_id', sessionId)
+    return this.request(`/api/skills${query.size ? `?${query}` : ''}`)
   }
 
   async toggleSkill(name: string, action: 'open' | 'close'): Promise<ApiResult> {
